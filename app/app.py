@@ -4,21 +4,26 @@ import subprocess
 import uuid
 from pathlib import Path
 
-from flask import Flask, render_template, request
+from flask import (
+    Flask,
+    abort,
+    render_template,
+    request,
+    redirect, url_for,
+    send_from_directory,
+)
 from werkzeug.utils import secure_filename
 
 
 app = Flask(__name__)
 
 
-# --------------------------------------------------
+# ==================================================
 # PROJECT PATHS
-# --------------------------------------------------
+# ==================================================
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
-
 UPLOAD_FOLDER = PROJECT_ROOT / "app" / "uploads"
-
 DATABASE_PATH = PROJECT_ROOT / "data" / "consultbae.db"
 
 UPLOAD_FOLDER.mkdir(
@@ -27,9 +32,9 @@ UPLOAD_FOLDER.mkdir(
 )
 
 
-# --------------------------------------------------
+# ==================================================
 # PHONE NORMALIZATION
-# --------------------------------------------------
+# ==================================================
 
 def normalize_phone(phone):
     """
@@ -39,8 +44,8 @@ def normalize_phone(phone):
     are supplied, keep the last 10 digits.
 
     Example:
-    +91 9692249896 -> 9692249896
-    09692249896    -> 9692249896
+        +91 9692249896 -> 9692249896
+        09692249896    -> 9692249896
     """
 
     if not phone:
@@ -58,9 +63,26 @@ def normalize_phone(phone):
     return digits
 
 
-# --------------------------------------------------
-# PERSON LOOKUP
-# --------------------------------------------------
+# ==================================================
+# DATABASE HELPERS
+# ==================================================
+
+def get_database_connection():
+    """
+    Open SQLite connection.
+
+    sqlite3.Row lets templates access columns
+    using names such as submission["name"].
+    """
+
+    connection = sqlite3.connect(
+        DATABASE_PATH
+    )
+
+    connection.row_factory = sqlite3.Row
+
+    return connection
+
 
 def find_person_id_by_phone(phone):
     """
@@ -71,14 +93,14 @@ def find_person_id_by_phone(phone):
         None if no person matches
     """
 
-    normalized_phone = normalize_phone(phone)
+    normalized_phone = normalize_phone(
+        phone
+    )
 
     if not normalized_phone:
         return None
 
-    connection = sqlite3.connect(
-        DATABASE_PATH
-    )
+    connection = get_database_connection()
 
     try:
         cursor = connection.cursor()
@@ -96,7 +118,7 @@ def find_person_id_by_phone(phone):
         row = cursor.fetchone()
 
         if row:
-            return row[0]
+            return row["id"]
 
         return None
 
@@ -104,9 +126,50 @@ def find_person_id_by_phone(phone):
         connection.close()
 
 
-# --------------------------------------------------
+def get_person_by_id(person_id):
+    """
+    Return basic canonical person information.
+    """
+
+    if person_id is None:
+        return None
+
+    connection = get_database_connection()
+
+    try:
+        cursor = connection.cursor()
+
+        cursor.execute(
+            """
+            SELECT
+                id,
+                name,
+                phone
+            FROM people
+            WHERE id = ?
+            LIMIT 1
+            """,
+            (person_id,),
+        )
+
+        row = cursor.fetchone()
+
+        if not row:
+            return None
+
+        return {
+            "id": row["id"],
+            "name": row["name"],
+            "phone": row["phone"],
+        }
+
+    finally:
+        connection.close()
+
+
+# ==================================================
 # AUDIO METADATA
-# --------------------------------------------------
+# ==================================================
 
 def extract_audio_metadata(audio_path):
     """
@@ -146,6 +209,7 @@ def extract_audio_metadata(audio_path):
     except (
         subprocess.CalledProcessError,
         json.JSONDecodeError,
+        FileNotFoundError,
     ):
         return {
             "duration_seconds": None,
@@ -213,13 +277,14 @@ def extract_audio_metadata(audio_path):
     }
 
 
-# --------------------------------------------------
+# ==================================================
 # AUDIO LOUDNESS
-# --------------------------------------------------
+# ==================================================
 
 def extract_loudness(audio_path):
     """
-    Extract average loudness using FFmpeg volumedetect.
+    Extract average loudness using FFmpeg
+    volumedetect.
 
     Returns mean volume in dB.
     """
@@ -242,7 +307,9 @@ def extract_loudness(audio_path):
             text=True,
         )
 
-    except Exception:
+    except (
+        Exception,
+    ):
         return None
 
     output = result.stderr
@@ -270,9 +337,9 @@ def extract_loudness(audio_path):
     return None
 
 
-# --------------------------------------------------
+# ==================================================
 # QUALITY SCORE
-# --------------------------------------------------
+# ==================================================
 
 def calculate_quality_score(
     duration_seconds,
@@ -281,12 +348,18 @@ def calculate_quality_score(
     loudness_db,
 ):
     """
-    Rule-based audio quality score out of 100.
+    Simple rule-based audio quality score.
+
+    Maximum score = 100
 
     Duration    -> 20 points
     Sample rate -> 25 points
     Bitrate     -> 25 points
     Loudness    -> 30 points
+
+    This is intentionally a transparent heuristic
+    for the assignment rather than a production
+    speech-quality model.
     """
 
     score = 0
@@ -351,9 +424,9 @@ def calculate_quality_score(
     return float(score)
 
 
-# --------------------------------------------------
+# ==================================================
 # SAVE AUDIO SUBMISSION
-# --------------------------------------------------
+# ==================================================
 
 def save_audio_submission(
     person_id,
@@ -367,12 +440,10 @@ def save_audio_submission(
     quality_score,
 ):
     """
-    Save audio submission into SQLite.
+    Save an audio submission into SQLite.
     """
 
-    connection = sqlite3.connect(
-        DATABASE_PATH
-    )
+    connection = get_database_connection()
 
     try:
         cursor = connection.cursor()
@@ -413,58 +484,146 @@ def save_audio_submission(
         connection.close()
 
 
-# --------------------------------------------------
-# FORMAT DISPLAY VALUES
-# --------------------------------------------------
+# ==================================================
+# GET ALL AUDIO SUBMISSIONS
+# ==================================================
 
-def format_number(
-    value,
-    decimals=1,
-    fallback="Unavailable",
-):
-    if value is None:
-        return fallback
+def get_all_audio_submissions():
+    """
+    Load every audio submission for the second
+    assignment view.
 
-    return f"{value:.{decimals}f}"
+    LEFT JOIN is used because an audio submission
+    is allowed to exist even when its phone number
+    did not match an existing canonical person.
+    """
 
-
-def get_person_by_id(person_id):
-    if person_id is None:
-        return None
-
-    connection = sqlite3.connect(DATABASE_PATH)
+    connection = get_database_connection()
 
     try:
         cursor = connection.cursor()
 
         cursor.execute(
             """
-            SELECT id, name, phone
-            FROM people
-            WHERE id = ?
-            LIMIT 1
-            """,
-            (person_id,),
+            SELECT
+                a.id,
+                a.person_id,
+                a.name,
+                a.phone,
+                a.audio_path,
+                a.duration_seconds,
+                a.sample_rate_khz,
+                a.bitrate_kbps,
+                a.loudness_db,
+                a.quality_score,
+                a.created_at,
+                p.name AS matched_person_name,
+                p.phone AS matched_person_phone
+            FROM audio_submissions AS a
+            LEFT JOIN people AS p
+                ON a.person_id = p.id
+            ORDER BY a.id DESC
+            """
         )
 
-        row = cursor.fetchone()
+        rows = cursor.fetchall()
 
-        if not row:
-            return None
+        submissions = []
 
-        return {
-            "id": row[0],
-            "name": row[1],
-            "phone": row[2],
-        }
+        for row in rows:
+
+            audio_path = Path(
+                row["audio_path"]
+            )
+
+            # Older rows may contain either absolute
+            # paths or relative paths. Only expose the
+            # filename to the browser.
+            audio_filename = audio_path.name
+
+            submissions.append(
+                {
+                    "id": row["id"],
+                    "person_id": row["person_id"],
+                    "name": row["name"],
+                    "phone": row["phone"],
+                    "audio_filename": audio_filename,
+                    "duration_seconds": row[
+                        "duration_seconds"
+                    ],
+                    "sample_rate_khz": row[
+                        "sample_rate_khz"
+                    ],
+                    "bitrate_kbps": row[
+                        "bitrate_kbps"
+                    ],
+                    "loudness_db": row[
+                        "loudness_db"
+                    ],
+                    "quality_score": row[
+                        "quality_score"
+                    ],
+                    "created_at": row[
+                        "created_at"
+                    ],
+                    "matched_person_name": row[
+                        "matched_person_name"
+                    ],
+                    "matched_person_phone": row[
+                        "matched_person_phone"
+                    ],
+                    "audio_exists": (
+                        UPLOAD_FOLDER
+                        / audio_filename
+                    ).is_file(),
+                }
+            )
+
+        return submissions
 
     finally:
         connection.close()
 
 
-# --------------------------------------------------
+# ==================================================
+# DISPLAY HELPERS
+# ==================================================
+
+def format_number(
+    value,
+    decimals=1,
+    fallback="Unavailable",
+):
+    """
+    Safely format optional numeric values.
+    """
+
+    if value is None:
+        return fallback
+
+    return f"{value:.{decimals}f}"
+
+
+@app.template_filter(
+    "format_number"
+)
+def format_number_filter(
+    value,
+    decimals=1,
+):
+    """
+    Jinja template filter used by submissions.html.
+    """
+
+    return format_number(
+        value,
+        decimals=decimals,
+    )
+
+
+# ==================================================
 # HOME PAGE
-# --------------------------------------------------
+# ==================================================
 
 @app.route("/")
 def home():
@@ -473,9 +632,9 @@ def home():
     )
 
 
-# --------------------------------------------------
+# ==================================================
 # AUDIO SUBMISSION
-# --------------------------------------------------
+# ==================================================
 
 @app.route(
     "/submit",
@@ -498,7 +657,7 @@ def submit_audio():
     )
 
     # ------------------------------
-    # Validation
+    # Validate name
     # ------------------------------
 
     if not name:
@@ -506,6 +665,10 @@ def submit_audio():
             "Name is required",
             400,
         )
+
+    # ------------------------------
+    # Validate phone
+    # ------------------------------
 
     if not phone:
         return (
@@ -523,6 +686,10 @@ def submit_audio():
             400,
         )
 
+    # ------------------------------
+    # Validate audio
+    # ------------------------------
+
     if (
         audio is None
         or audio.filename == ""
@@ -531,10 +698,6 @@ def submit_audio():
             "Audio file is required",
             400,
         )
-
-    # ------------------------------
-    # Prepare filename
-    # ------------------------------
 
     original_filename = secure_filename(
         audio.filename
@@ -560,6 +723,10 @@ def submit_audio():
             400,
         )
 
+    # ------------------------------
+    # Generate safe unique filename
+    # ------------------------------
+
     unique_filename = (
         f"{uuid.uuid4().hex}"
         f"{extension}"
@@ -574,9 +741,16 @@ def submit_audio():
     # Save audio
     # ------------------------------
 
-    audio.save(
-        save_path
-    )
+    try:
+        audio.save(
+            save_path
+        )
+
+    except Exception:
+        return (
+            "Unable to save audio file",
+            500,
+        )
 
     # ------------------------------
     # Extract metadata
@@ -590,8 +764,28 @@ def submit_audio():
         save_path
     )
 
+    # If FFprobe could not read the uploaded file,
+    # treat it as invalid audio and remove it.
+
+    if (
+        metadata["duration_seconds"]
+        is None
+    ):
+        try:
+            save_path.unlink(
+                missing_ok=True
+            )
+        except OSError:
+            pass
+
+        return (
+            "The uploaded file could not be "
+            "read as valid audio.",
+            400,
+        )
+
     # ------------------------------
-    # Quality scoring
+    # Quality score
     # ------------------------------
 
     quality_score = calculate_quality_score(
@@ -613,11 +807,14 @@ def submit_audio():
         person_id
     )
 
-    name_warning = ""
+    warning_text = ""
 
     if matched_person is not None:
+
         submitted_name_normalized = (
-            name.strip().lower()
+            name
+            .strip()
+            .lower()
         )
 
         database_name_normalized = (
@@ -630,37 +827,50 @@ def submit_audio():
             submitted_name_normalized
             != database_name_normalized
         ):
-            name_warning = (
-                f"<br><strong>Warning:</strong> "
+            warning_text = (
                 f"Phone matches "
                 f"{matched_person['name']}, "
-                f"but submitted name is {name}."
+                f"but submitted name is "
+                f"{name}."
             )
 
     # ------------------------------
     # Save database record
     # ------------------------------
 
-    submission_id = save_audio_submission(
-        person_id=person_id,
-        name=name,
-        phone=phone,
-        audio_path=save_path,
-        duration_seconds=metadata[
-            "duration_seconds"
-        ],
-        sample_rate_khz=metadata[
-            "sample_rate_khz"
-        ],
-        bitrate_kbps=metadata[
-            "bitrate_kbps"
-        ],
-        loudness_db=loudness_db,
-        quality_score=quality_score,
-    )
+    try:
+        submission_id = save_audio_submission(
+            person_id=person_id,
+            name=name,
+            phone=phone,
+            audio_path=save_path,
+            duration_seconds=metadata[
+                "duration_seconds"
+            ],
+            sample_rate_khz=metadata[
+                "sample_rate_khz"
+            ],
+            bitrate_kbps=metadata[
+                "bitrate_kbps"
+            ],
+            loudness_db=loudness_db,
+            quality_score=quality_score,
+        )
+
+    except Exception:
+        # Avoid leaving an orphan audio file if
+        # the database insert fails.
+        try:
+            save_path.unlink(
+                missing_ok=True
+            )
+        except OSError:
+            pass
+
+        raise
 
     # ------------------------------
-    # Format display values
+    # Format result-page values
     # ------------------------------
 
     duration_display = format_number(
@@ -690,43 +900,90 @@ def submit_audio():
     )
 
     # ------------------------------
-    # Result
+    # Result page
     # ------------------------------
 
-    warning_text = ""
+    return redirect(url_for("submissions"))
 
-    if matched_person is not None:
-        if name_warning:
-            warning_text = (
-                f"Phone matches {matched_person['name']}, "
-                f"but submitted name is {name}."
-            )
+
+# ==================================================
+# SUBMISSIONS LIST PAGE
+# ==================================================
+
+@app.route("/submissions")
+def submissions():
+    """
+    Second assignment view.
+
+    Displays every submitted recording with:
+    - user information
+    - audio player
+    - duration
+    - sample rate
+    - bitrate
+    - loudness
+    - quality score
+    - canonical-person match
+    """
+
+    submissions_list = (
+        get_all_audio_submissions()
+    )
 
     return render_template(
-        "result.html",
-        name=name,
-        phone=phone,
-        normalized_phone=normalized_phone,
-        filename=unique_filename,
-        duration=duration_display,
-        sample_rate=sample_rate_display,
-        bitrate=bitrate_display,
-        loudness=loudness_display,
-        quality_score=f"{quality_score:.0f}",
-        matched_person_id=matched_person_display,
-        submission_id=submission_id,
-        warning=warning_text,
+        "submissions.html",
+        submissions=submissions_list,
     )
 
 
-# --------------------------------------------------
-# RUN APP
-# --------------------------------------------------
+# ==================================================
+# SERVE UPLOADED AUDIO
+# ==================================================
+
+@app.route(
+    "/uploads/<path:filename>"
+)
+def uploaded_audio(filename):
+    """
+    Serve an uploaded audio file to the browser.
+
+    Only a basename is accepted so database paths
+    cannot be used for arbitrary file access.
+    """
+
+    safe_filename = Path(
+        filename
+    ).name
+
+    if (
+        not safe_filename
+        or safe_filename != filename
+    ):
+        abort(404)
+
+    audio_path = (
+        UPLOAD_FOLDER
+        / safe_filename
+    )
+
+    if not audio_path.is_file():
+        abort(404)
+
+    return send_from_directory(
+        UPLOAD_FOLDER,
+        safe_filename,
+        conditional=True,
+    )
+
+
+# ==================================================
+# RUN APPLICATION
+# ==================================================
 
 if __name__ == "__main__":
 
     app.run(
         host="127.0.0.1",
-        port=5000,
+        port=5001,
         debug=True,
     )
