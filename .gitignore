@@ -9,3 +9,9 @@ app/uploads/*
 venv/
 
 .env
+
+.venv/
+app/uploads/*
+!app/uploads/.gitkeep
+__pycache__/
+*.pyc
