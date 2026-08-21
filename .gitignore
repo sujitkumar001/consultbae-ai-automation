@@ -1,17 +1,20 @@
+# Python
 __pycache__/
 *.pyc
-.DS_Store
 
-data/consultbae.db
-app/uploads/*
-
+# Virtual environments
 .venv/
 venv/
 
+# Environment variables
 .env
 
-.venv/
+# macOS
+.DS_Store
+
+# Generated SQLite databases
+data/*.db
+
+# Uploaded audio files
 app/uploads/*
 !app/uploads/.gitkeep
-__pycache__/
-*.pyc
