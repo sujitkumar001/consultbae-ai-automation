@@ -1,0 +1,198 @@
+{
+  "name": "Duplicate Check Workflow",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "duplicate-check\n\n",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        0
+      ],
+      "id": "18c83f94-3048-48b5-99c6-dcad34499812",
+      "name": "Webhook",
+      "webhookId": "a937fb22-74e0-4cee-a62f-d7ed37cff0c8"
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.first().json.body || {};\n\nconst name = (input.name || '').trim();\nconst email = (input.email || '').trim().toLowerCase();\n\nlet phone = (input.phone || '').toString().replace(/\\D/g, '');\n\n// Keep the last 10 digits for Indian phone numbers\nif (phone.length > 10) {\n  phone = phone.slice(-10);\n}\n\nreturn [\n  {\n    json: {\n      name: name,\n      normalized_name: name.toLowerCase(),\n      email: input.email || '',\n      normalized_email: email,\n      phone: input.phone || '',\n      normalized_phone: phone\n    }\n  }\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        0
+      ],
+      "id": "394253f4-f016-4d3b-8d97-d2d9aa425abb",
+      "name": "Code in JavaScript"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8000/check-duplicate",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "name",
+              "value": "={{ $json.name }}\n"
+            },
+            {
+              "name": "email",
+              "value": "={{ $json.email }}"
+            },
+            {
+              "name": "phone",
+              "value": "={{ $json.phone }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        448,
+        0
+      ],
+      "id": "c5c32713-183e-4bf8-889e-9378ef719f7e",
+      "name": "HTTP Request"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "8ed251bb-20d0-41af-827d-4ebf3f7b2ac3",
+              "leftValue": "={{ $json.duplicate }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        672,
+        0
+      ],
+      "id": "10ff74b4-5007-41c0-8606-33f27ae93bc8",
+      "name": "If"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ {\n  \"duplicate\": $json.duplicate,\n  \"message\": \"Duplicate person found\",\n  \"matched_by\": $json.matched_by,\n  \"confidence\": $json.confidence,\n  \"person\": $json.person\n} }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        896,
+        -96
+      ],
+      "id": "c22bfaa3-bc66-45fd-ab6c-753de0cac33d",
+      "name": "Respond to Webhook"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ {\n  \"duplicate\": false,\n  \"message\": \"No duplicate person found\",\n  \"matched_by\": $json.matched_by,\n  \"confidence\": $json.confidence,\n  \"input\": $json.input\n} }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        896,
+        96
+      ],
+      "id": "ce2429cc-aafb-498a-bed1-b1e4c6291f57",
+      "name": "Respond to Webhook1"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request": {
+      "main": [
+        [
+          {
+            "node": "If",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond to Webhook1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "availableInMCP": false
+  },
+  "versionId": "0be21778-2c05-434d-9952-ac40afc7ae95",
+  "meta": {
+    "instanceId": "dd2cdce1835409d682814bf398fc8d06c8500e8eef091c112f510bbbda663526"
+  },
+  "nodeGroups": [],
+  "id": "brP7Xr1oAyq0xUrQ",
+  "tags": []
+}
