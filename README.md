@@ -22,7 +22,7 @@ consultbae-ai-automation/
 │   ├── app.py
 │   ├── templates/
 │   │   ├── index.html
-│   │   └── result.html
+│   │   └── submissions.html
 │   └── uploads/
 │       └── .gitkeep
 │
@@ -494,7 +494,7 @@ Templates:
 
 ```text
 app/templates/index.html
-app/templates/result.html
+app/templates/submissions.html
 ```
 
 Uploaded files are stored under:
@@ -708,7 +708,7 @@ python app/app.py
 The application runs at:
 
 ```text
-http://127.0.0.1:5000
+http://127.0.0.1:5001
 ```
 
 Open that address in a browser to access the audio submission form.
@@ -983,7 +983,7 @@ python app/app.py
 Open:
 
 ```text
-http://127.0.0.1:5000
+http://127.0.0.1:5001
 ```
 
 ---
